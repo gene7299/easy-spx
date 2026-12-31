@@ -557,6 +557,18 @@ th.leader-cell.warn { color: var(--watch); }
 .advice-factors { margin: 0; align-self: center; color: var(--muted); white-space: nowrap; }
 .advice-factors strong { color: var(--heading); font-size: 18px; margin: 0 2px; }
 #advice .advice-why { flex: 1 1 320px; }
+#stats {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 14px; margin-bottom: 10px; gap: 4px 32px; flex-wrap: wrap; align-items: center; flex-shrink: 0;
+  font-size: 13px; color: var(--muted);
+}
+#stats:not([hidden]) { display: flex; }
+#stats p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; margin: 0; }
+#stats b, #stats strong { color: var(--heading); }
+#stats strong { margin-left: 3px; }
+#stats small { font-size: 12px; margin-left: 3px; white-space: nowrap; }
+#stats .metric { color: var(--line); font-weight: 600; }
+#statsFrom:empty { display: none; }
 .version-choice { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-left: 10px; font-size: 12px; }
 .version-choice label { color: var(--muted); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .version-choice select { padding: 3px 5px; font-size: 12px; }
@@ -596,6 +608,7 @@ th.leader-cell.warn { color: var(--watch); }
   .chart-footer .links { margin-left: 0; }
   #advice { flex-direction: column; padding: 10px; margin-bottom: 8px; }
   .advice-factors { align-self: flex-start; }
+  #stats { padding: 8px 10px; margin-bottom: 8px; gap: 6px; flex-direction: column; align-items: flex-start; }
   .nav-start, .version-choice { margin-left: 0; }
 }
 @media(max-width: 550px) {
@@ -657,6 +670,15 @@ th.leader-cell.warn { color: var(--watch); }
       <div class="advice-why"><dt>說明</dt><dd id="adviceWhy"></dd></div>
     </dl>
     <p class="advice-factors">總共採納 <strong id="factorCount"></strong> 項因子納入計算</p>
+  </section>
+  <section id="stats" hidden aria-label="所選區間的最大回撤與報酬">
+    <b id="statsRange"></b>
+    <p><span class="metric model">模擬淨值</span> <span id="statsFrom"></span>
+      <span>最大回撤 <strong id="modelFall"></strong> <small id="modelFallDays"></small></span>
+      <span><span id="modelGainLabel">年化報酬</span> <strong id="modelGain"></strong></span></p>
+    <p><span class="metric index">標普 500 含息</span>
+      <span>最大回撤 <strong id="indexFall"></strong> <small id="indexFallDays"></small></span>
+      <span><span id="indexGainLabel">年化報酬</span> <strong id="indexGain"></strong></span></p>
   </section>
   <section id="chartCard" hidden aria-labelledby="s33Title">
     <div class="chart-header">
@@ -990,22 +1012,30 @@ function span(line,dates,first,last) {
   const total=line[end]/line[first], days=(Date.parse(dates[end])-Date.parse(dates[first]))/864e5;
   if (!(total>0) || !(days>0)) return null;
   // A yearly rate from a shorter period would only exaggerate it.
-  return days<365 ? {label:'Gain',value:total-1} : {label:'Gain Per Annum',value:total**(365.25/days)-1};
+  return days<365 ? {yearly:false,value:total-1} : {yearly:true,value:total**(365.25/days)-1};
+}
+
+/** Drawdown and gain of both lines over the window. The page and the export show the same figures. */
+function rangeStats(data,a,b,from) {
+  const {dates}=data;
+  const of=(line,first)=>{
+    const {drop,from:i,to:j}=maxDrawdown(line,first,b);
+    return {drop,peak:dates[i],trough:dates[j],gain:span(line,dates,first,b)};
+  };
+  return {model:of(data.nav,from),index:of(data.tr,a)};
 }
 
 function reportFacts(data,a,b,from) {
   const {dates}=data;
-  const fall=(line,first)=>{
-    const {drop,from:i,to:j}=maxDrawdown(line,first,b);
-    return `${dates[i]}..${dates[j]} : ${(drop*100).toFixed(2)}%`;
-  };
-  const gain=span(data.nav,dates,from,b), index=span(data.tr,dates,a,b);
+  const {model,index}=rangeStats(data,a,b,from);
+  const fall=({drop,peak,trough})=>`${peak}..${trough} : ${(drop*100).toFixed(2)}%`;
+  const label=gain=>gain.yearly ? 'Gain Per Annum' : 'Gain';
   return {
     lines:[
-      'Max Drawdown: '+fall(data.nav,from),
-      'Max Drawdown S&P 500: '+fall(data.tr,a),
-      ...(gain ? [`${gain.label}: ${(gain.value*100).toFixed(2)}%`+
-        (index ? `  (S&P 500: ${(index.value*100).toFixed(2)}%)` : '')] : []),
+      'Max Drawdown: '+fall(model),
+      'Max Drawdown S&P 500: '+fall(index),
+      ...(model.gain ? [`${label(model.gain)}: ${(model.gain.value*100).toFixed(2)}%`+
+        (index.gain ? `  (S&P 500: ${(index.gain.value*100).toFixed(2)}%)` : '')] : []),
       ...(from>a ? ['Composite Model starts '+dates[from]] : []),
     ],
     rows:changes(data.black,b,5).reverse().map(({i,to})=>
@@ -1162,6 +1192,19 @@ function adviceText(data,last) {
   };
 }
 
+function statsText(data,start,end,from) {
+  const {model,index}=rangeStats(data,start,end,from);
+  const rate=v=>(v*100).toFixed(2)+'%';
+  const fall=({drop,peak,trough})=>drop<0 ? {value:rate(drop),days:`${peak} ～ ${trough}`} : {value:'0.00%',days:''};
+  const gain=({gain:g})=>g ? rate(g.value) : '—';
+  // Each line is named on its own: they can start on different days and so differ in length.
+  const label=({gain:g})=>g && !g.yearly ? '區間報酬' : '年化報酬';
+  return {
+    modelFall:fall(model),indexFall:fall(index),
+    modelGain:gain(model),indexGain:gain(index),modelGainLabel:label(model),indexGainLabel:label(index),
+  };
+}
+
 function createView({download}) {
   const $=id=>document.getElementById(id);
   const query=new URLSearchParams(location.search);
@@ -1229,6 +1272,15 @@ function createView({download}) {
     setText('adviceCash',advice.cash);
     setText('adviceChange',advice.change);
     setText('adviceWhy',advice.why);
+    const stats=statsText(data,start,end,from);
+    for (const line of ['model','index']) {
+      setText(line+'Fall',stats[line+'Fall'].value);
+      setText(line+'FallDays',stats[line+'Fall'].days);
+      setText(line+'GainLabel',stats[line+'GainLabel']);
+      setText(line+'Gain',stats[line+'Gain']);
+    }
+    setText('statsRange',range==='Max' || range==='YTD' ? range : `${range} 年`);
+    setText('statsFrom',from===start ? '' : `自 ${dates[from]} 起`);
     const url=new URL(location.href);
     const keep=(key,value)=>{ if (value) url.searchParams.set(key,value); else url.searchParams.delete(key); };
     keep('date',chosen && dates[end]);
@@ -1306,7 +1358,7 @@ function createView({download}) {
   return function show(next) {
     data=next;
     setText('factorCount',data.factorCount);
-    $('chartCard').hidden=$('advice').hidden=false;
+    $('chartCard').hidden=$('advice').hidden=$('stats').hidden=false;
     $('png').disabled=exporting;
     Object.assign($('asof'),{min:data.dates[0],max:data.dates.at(-1),disabled:false});
     Object.assign($('timeline'),{max:data.dates.length-1,disabled:false});
